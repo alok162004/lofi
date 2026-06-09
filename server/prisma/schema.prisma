@@ -1,0 +1,400 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+}
+
+// ─── BUSINESS ─────────────────────────────────────────────────
+model Business {
+  id          String   @id @default(uuid())
+  name        String
+  gstNumber   String?
+  email       String   @unique
+  phone       String?
+  address     String?
+  state       String?
+  pincode     String?
+  logo        String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users        UserBusiness[]
+  products     Product[]
+  items        Item[]
+  parties      Party[]
+  invoices     Invoice[]
+  expenses     Expense[]
+  units        Unit[]
+  bankAccounts BankAccount[]
+  settings     BusinessSettings?
+
+  @@index([email])
+}
+
+// ─── USER + BUSINESS LINK ─────────────────────────────────────
+model UserBusiness {
+  id             String   @id @default(uuid())
+  supabaseUserId String
+  businessId     String
+  role           Role     @default(OWNER)
+  name           String
+  email          String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  business       Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoices       Invoice[]
+
+  @@unique([supabaseUserId, businessId])
+  @@index([supabaseUserId])
+  @@index([businessId])
+}
+
+enum Role {
+  OWNER
+  ADMIN
+  STAFF
+  VIEWER
+}
+
+// ─── UNIT MASTER ──────────────────────────────────────────────
+// User-defined units of measurement (pcs, kg, ltr, box, etc.)
+model Unit {
+  id           String   @id @default(uuid())
+  businessId   String
+  name         String   // "Pieces", "Kilogram", "Litre", "Box"
+  abbreviation String   // "pcs", "kg", "ltr", "box"
+  createdAt    DateTime @default(now())
+
+  business     Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  items        Item[]
+
+  @@unique([businessId, abbreviation])
+  @@index([businessId])
+}
+
+// ─── PRODUCT ──────────────────────────────────────────────────
+model Product {
+  id          String   @id @default(uuid())
+  businessId  String
+  productCode String              // PRD-0001, PRD-0002 ...
+  name        String
+  description String?
+  category    String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  business         Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  productItems     ProductItem[]
+  invoiceLineItems InvoiceLineItem[]
+
+  @@unique([businessId, productCode])
+  @@index([businessId])
+}
+
+// ─── ITEM ─────────────────────────────────────────────────────
+model Item {
+  id              String    @id @default(uuid())
+  businessId      String
+  itemCode        String              // ITM-0001, ITM-0002 ...
+  itemType        ItemType  @default(PRODUCT)  // PRODUCT | SERVICE
+  name            String
+  description     String?
+  category        String?             // direct on item now
+  unitId          String?             // FK to Unit master (optional)
+  unit            String    @default("pcs")  // kept for backward compat
+  salePrice       Float    @default(0)         // selling price (replaces basePrice)
+  purchasePrice   Float?              // purchase / cost price
+  wholesalePrice  Float?              // wholesale / bulk price
+  discountOnSale  Float?   @default(0) // default % discount on sale
+  weight          Float?              // manually entered (kg)
+  gstRate         Float    @default(18)
+  hsnCode         String?
+  imageUrl        String?             // Supabase Storage URL
+  currentStock    Float    @default(0)
+  lowStockAlert   Float    @default(10)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  business          Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  unitMaster        Unit?             @relation(fields: [unitId], references: [id])
+  productItems      ProductItem[]
+  invoiceLineItems  InvoiceLineItem[]
+  priceAdjustments  PriceAdjustment[]
+
+  @@unique([businessId, itemCode])
+  @@index([businessId])
+  @@index([businessId, itemType])
+  @@index([businessId, category])
+}
+
+enum ItemType {
+  PRODUCT
+  SERVICE
+}
+
+// ─── PRODUCT ↔ ITEM JOIN TABLE ────────────────────────────────
+model ProductItem {
+  id        String   @id @default(uuid())
+  productId String
+  itemId    String
+  isShared  Boolean  @default(false)
+  addedAt   DateTime @default(now())
+
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  item      Item    @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, itemId])
+  @@index([itemId])
+}
+
+// ─── PRICE ADJUSTMENT (per-item deduction) ────────────────────
+model PriceAdjustment {
+  id        String         @id @default(uuid())
+  itemId    String
+  productId String
+  amount    Float
+  reason    String?
+  type      AdjustmentType @default(DEDUCTION)
+  appliedAt DateTime       @default(now())
+
+  item      Item @relation(fields: [itemId], references: [id], onDelete: Cascade)
+
+  @@index([itemId])
+}
+
+enum AdjustmentType {
+  DEDUCTION
+  ADDITION
+}
+
+// ─── PARTY ────────────────────────────────────────────────────
+model Party {
+  id             String    @id @default(uuid())
+  businessId     String
+  partyCode      String
+  name           String
+  companyName    String?
+  email          String?
+  phone          String?
+  gstNumber      String?
+  type           PartyType @default(CUSTOMER)
+  address        String?
+  state          String?
+  openingBalance Float     @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  business  Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  invoices  Invoice[]
+
+  @@unique([businessId, partyCode])
+  @@index([businessId])
+  @@index([businessId, type])
+}
+
+enum PartyType {
+  CUSTOMER
+  SUPPLIER
+  BOTH
+}
+
+// ─── INVOICE ──────────────────────────────────────────────────
+model Invoice {
+  id             String        @id @default(uuid())
+  businessId     String
+  invoiceNumber  String
+  partyId        String
+  userBusinessId String
+  type           InvoiceType   @default(SALE)
+  status         InvoiceStatus @default(DRAFT)
+  invoiceDate    DateTime      @default(now())
+  dueDate        DateTime?
+  subtotal       Float
+  totalDiscount  Float         @default(0)
+  totalGst       Float
+  grandTotal     Float
+  notes          String?
+  pdfUrl         String?
+  // For converted documents — tracks the source document
+  convertedFromId String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  business        Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  party           Party         @relation(fields: [partyId], references: [id])
+  userBusiness    UserBusiness  @relation(fields: [userBusinessId], references: [id])
+  lineItems       InvoiceLineItem[]
+  convertedFrom   Invoice?      @relation("InvoiceConversions", fields: [convertedFromId], references: [id])
+  conversions     Invoice[]     @relation("InvoiceConversions")
+  bankTransactions BankTransaction[]
+
+  @@unique([businessId, invoiceNumber])
+  @@index([businessId])
+  @@index([businessId, createdAt])
+  @@index([businessId, status])
+  @@index([businessId, type])
+}
+
+enum InvoiceType {
+  SALE
+  PURCHASE
+  CREDIT_NOTE
+  DEBIT_NOTE
+  QUOTATION
+  PROFORMA
+  DELIVERY_CHALLAN
+  SALES_ORDER
+  PURCHASE_ORDER
+  PAYMENT_RECEIPT
+  PAYMENT_VOUCHER
+}
+
+enum InvoiceStatus {
+  DRAFT
+  SENT
+  PAID
+  PARTIALLY_PAID
+  OVERDUE
+  CANCELLED
+  ACCEPTED
+  REJECTED
+  CONVERTED
+}
+
+// ─── INVOICE LINE ITEMS ───────────────────────────────────────
+model InvoiceLineItem {
+  id        String  @id @default(uuid())
+  invoiceId String
+  productId String?
+  itemId    String
+  name      String
+  quantity  Float
+  unit      String
+  price     Float
+  discount  Float    @default(0)
+  weight    Float?
+  gstRate   Float
+  cgst      Float    @default(0)
+  sgst      Float    @default(0)
+  igst      Float    @default(0)
+  lineTotal Float
+
+  invoice   Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product   Product? @relation(fields: [productId], references: [id])
+  item      Item     @relation(fields: [itemId], references: [id])
+
+  @@index([invoiceId])
+}
+
+// ─── EXPENSE ──────────────────────────────────────────────────
+model Expense {
+  id           String   @id @default(uuid())
+  businessId   String
+  expenseCode  String
+  amount       Float
+  category     String
+  description  String?
+  expenseDate  DateTime @default(now())
+  paymentMode  String   @default("CASH")
+  reference    String?
+  bankAccountId String? // which account was debited
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  business     Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  bankAccount  BankAccount? @relation(fields: [bankAccountId], references: [id])
+  bankTransaction BankTransaction[]
+
+  @@unique([businessId, expenseCode])
+  @@index([businessId])
+  @@index([businessId, expenseDate])
+  @@index([businessId, category])
+}
+
+// ─── BANK ACCOUNT ─────────────────────────────────────────────
+model BankAccount {
+  id             String      @id @default(uuid())
+  businessId     String
+  accountName    String      // "HDFC Current Account", "Cash in Hand"
+  accountType    AccountType @default(BANK)
+  bankName       String?
+  accountNumber  String?
+  ifscCode       String?
+  upiId          String?
+  openingBalance Float       @default(0)
+  currentBalance Float       @default(0)
+  isDefault      Boolean     @default(false)
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  business       Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  transactions   BankTransaction[]
+  expenses       Expense[]
+
+  @@index([businessId])
+  @@index([businessId, accountType])
+}
+
+enum AccountType {
+  BANK
+  CASH
+  UPI
+  WALLET
+}
+
+// ─── BANK TRANSACTION ─────────────────────────────────────────
+model BankTransaction {
+  id          String  @id @default(uuid())
+  businessId  String
+  accountId   String
+  type        TxnType
+  amount      Float
+  description String?
+  reference   String?   // cheque no / UTR no
+  txnDate     DateTime  @default(now())
+  invoiceId   String?   // linked to invoice (payment received/made)
+  expenseId   String?   // linked to expense
+  reconciled  Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+
+  account     BankAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  invoice     Invoice?    @relation(fields: [invoiceId], references: [id])
+  expense     Expense?    @relation(fields: [expenseId], references: [id])
+
+  @@index([accountId])
+  @@index([accountId, txnDate])
+  @@index([invoiceId])
+}
+
+enum TxnType {
+  CREDIT
+  DEBIT
+  TRANSFER
+}
+
+// ─── BUSINESS SETTINGS ────────────────────────────────────────
+model BusinessSettings {
+  id               String  @id @default(uuid())
+  businessId       String  @unique
+  invoiceTemplate  String  @default("professional") // minimal | professional | branded
+  showBankDetails  Boolean @default(true)
+  showSignature    Boolean @default(true)
+  showTerms        Boolean @default(false)
+  termsText        String?
+  footerText       String?
+  dueDays          Int     @default(30)
+  prefixInvoice    String  @default("INV")
+  prefixQuotation  String  @default("QUO")
+  prefixDelivery   String  @default("DC")
+  prefixSalesOrder String  @default("SO")
+  prefixPurchaseOrder String @default("PO")
+  roundOff         Boolean @default(false)
+  currencySymbol   String  @default("₹")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  business         Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+}
